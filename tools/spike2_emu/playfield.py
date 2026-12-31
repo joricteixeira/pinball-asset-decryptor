@@ -406,10 +406,9 @@ LED_HDR, LED_IDX = 20, 96
 COIL_OFF, COIL_N = coilmap.COIL_OFF, coilmap.COIL_N
 LVL_OFF = coilmap.LVL_OFF            # last drive byte
 COIL_GEN_OFF = coilmap.GEN_OFF
-#: Version 3, the fade ring (padled.h): head counter then 96 entries of
-#: (u32 guest ms, node, start, end, from, to, rise, fall, pad).
-FADE_HEAD_OFF = COIL_GEN_OFF + 8
-FADE_ENT_OFF, FADE_STRIDE, FADE_RING = FADE_HEAD_OFF + 4, 12, 96
+#: Version 3, the fade ring (padled.h): coilmap's, as is its reader.
+FADE_HEAD_OFF, FADE_ENT_OFF = coilmap.FADE_HEAD_OFF, coilmap.FADE_ENT_OFF
+FADE_STRIDE, FADE_RING = coilmap.FADE_STRIDE, coilmap.FADE_RING
 #: Version 4, the ADDRESSED plane (padled.h): one byte per (node, index) the
 #: wire has spoken to, whether or not that frame carried a level. It answers
 #: the membership question `val` only ever answered by accident - a lamp had to
@@ -482,7 +481,7 @@ FADE_MS = float(os.environ.get("PAD_PF_FADE_MS", "80"))
 #: ember (0x6d) burns for ~1.3 s, the flare (0x92) ~1.75 s - all plausible
 #: against the real machine. The oracle that will pin it is Diagnostics ->
 #: LED Tests (item 1d).
-FADE_UNIT_MS = float(os.environ.get("PAD_PF_FADE_UNIT_MS", "12"))
+FADE_UNIT_MS = coilmap.FADE_UNIT_MS          # PAD_PF_FADE_UNIT_MS
 
 #: Kept as the fallback pacing for the Schematic view, which draws nothing per
 #: frame and has no reason to run at 30 Hz.
@@ -2087,50 +2086,15 @@ class LedRing:
     def _take_fades(self, d, now):
         """Consume new fade-ring entries into channel envelopes. Returns how
         many arrived - each is ONE picture update for the rate fields, however
-        many frames its animation spans."""
-        if len(d) < FADE_ENT_OFF or struct.unpack_from("<I", d, 4)[0] < 3:
-            return 0
-        head = struct.unpack_from("<I", d, FADE_HEAD_OFF)[0]
-        if self._fade_seen is None:
-            self._fade_seen = head          # opened mid-run: skip the backlog
-            return 0
-        new = head - self._fade_seen
-        if new <= 0:
-            self._fade_seen = head          # a rewind took the ring back (PAD-2547)
-            return 0
-        # A reader further than a full ring behind lost the oldest entries;
-        # take the survivors rather than replaying slots twice.
-        first = head - min(new, FADE_RING)
-        for n in range(first, head):
-            off = FADE_ENT_OFF + (n % FADE_RING) * FADE_STRIDE
-            if off + FADE_STRIDE > len(d):
-                break
-            _ms, node, s, e, frm, to, rise, fall, _pad = struct.unpack_from(
-                "<I8B", d, off)
-            # The slot for the direction of travel takes the pulse out; the
-            # OTHER slot brings it home. 0 = instantly (padled.h).
-            out_r, back_r = (rise, fall) if to >= frm else (fall, rise)
-            env = dict(t0=now, frm=frm, to=to,
-                       out_s=out_r * FADE_UNIT_MS / 1000.0,
-                       back_s=back_r * FADE_UNIT_MS / 1000.0)
-            if env["out_s"] <= 0 and env["back_s"] <= 0:
-                continue                    # degenerate: nothing visible
-            for i in range(s, e + 1):
-                self.overlay[(node, i)] = env
-        self._fade_seen = head
+        many frames its animation spans. The reader is coilmap's, shared with
+        the VPX bridge."""
+        new, self._fade_seen = coilmap.take_fades(d, now, self.overlay, self._fade_seen,
+                                                  FADE_UNIT_MS)
         return new
 
     def _env_level(self, env, now):
         """The envelope's level right now, or None once it has expired."""
-        t = now - env["t0"]
-        if t < env["out_s"]:
-            k = t / env["out_s"]
-            return env["frm"] + (env["to"] - env["frm"]) * k
-        t -= env["out_s"]
-        if t < env["back_s"]:
-            k = t / env["back_s"]
-            return env["to"] + (env["frm"] - env["to"]) * k
-        return None
+        return coilmap.fade_level(env, now)
 
     def _chan_vals(self, F, d, now=None):
         """Live channel values for a fixture, e.g. {'R': 255, 'G': 40, 'B': 0}.

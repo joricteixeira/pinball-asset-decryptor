@@ -31,6 +31,7 @@ from .emulate_core import (  # noqa: F401  (re-exported)
     _CREATE_FLAGS as CREATE_FLAGS, _MODES_EXPLAIN, _MULTIBOOT_PROBE_S,
     _NEEDS_WSL_RESTART, _OVERRIDE_EXPLAIN, _WSL_BOOT_TEXT, _WSL_BOOT_TICKS,
     DOCKER_URL, assets_fingerprint, cache_boot_text, card_copy_progress,
+    APPLE_CONTAINER_LABEL, box_screen_url, container_tool, mac_engine,
     docker_cli, docker_engine, docker_state, engine_setup_plan, human_size,
     kill_cmd, load_cmd, multiboot_cmd, overrides_dir, overrides_reason, spike3_overrides_dir,
     linux_root_head, restart_cmd, savestates_possible,

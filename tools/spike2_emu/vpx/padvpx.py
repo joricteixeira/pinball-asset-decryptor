@@ -33,6 +33,8 @@ name the card a title boots, start or stop a run by hand.
         The rig's own virtual playfield window as well (off unless asked),
         placed like the LCD.
     padvpx card <title> <image.raw>      record a title's card (or `padvpx card`: list)
+    padvpx autostart [on|off]            whether a table starts its game when none is running
+    padvpx screen [lcd|desktop]          what a Mac table that starts its game shows of it
     padvpx model <output> [<title>]      which machine a table with maps for more than one plays as
     padvpx library <dir>                  a directory of cards: the newest build of a title is its card
     padvpx register | unregister          PAD.Controller in the registry (this Python, this folder)
@@ -921,6 +923,34 @@ def main(argv):
             return 0
         for t, c in sorted((padlaunch.kit_load().get("cards") or {}).items()):
             print("%-18s %s" % (t, c))
+        return 0
+    if cmd == "autostart":
+        # a table that finds no game running starts one (on by default);
+        # off, it says to start the game first. A running game is always used.
+        if rest and rest[0] in ("on", "off"):
+            d = padlaunch.kit_load()
+            d["autostart"] = rest[0] == "on"
+            padlaunch.kit_save(d)
+        elif rest:
+            print(__doc__)
+            return 2
+        print("autostart: %s" % ("on: a table starts its game when none is running"
+                                 if padlaunch.autostart() else
+                                 "off: start the game first, then open the table"))
+        return 0
+    if cmd == "screen":
+        # what a Mac table that starts its game shows: the LCD alone, or the
+        # box's whole desktop with the virtual playfield
+        if rest and rest[0] in ("lcd", "desktop"):
+            d = padlaunch.kit_load()
+            d["screen"] = rest[0]
+            padlaunch.kit_save(d)
+        elif rest:
+            print(__doc__)
+            return 2
+        print("screen: %s" % ("lcd: the game's LCD alone, on vnc://localhost:5903"
+                              if padlaunch.screen() == "lcd" else
+                              "desktop: the box's whole screen, playfield included"))
         return 0
     if cmd == "model" and len(rest) in (1, 2):
         # PAD-1842: which machine a table with maps for more than one plays as

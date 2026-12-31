@@ -72,6 +72,7 @@ import json
 import ntpath
 import os
 import pathlib
+import platform
 import re
 import shutil
 import subprocess
@@ -981,6 +982,83 @@ def docker_env(env=None, cli=None):
     return base
 
 
+#: Where Apple's own `container` (github.com/apple/container) lives: the
+#: Homebrew formula's bin, or Apple's signed installer's /usr/local/bin.
+CONTAINER_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
+
+#: How docker_engine() names Apple's container, and how the tab knows to
+#: start it with `container system start`.
+APPLE_CONTAINER_LABEL = "Apple container"
+
+
+def container_tool():
+    """Apple's `container` command on this Mac, or None.  ``PAD_CONTAINER``
+    overrides, with the same rule as ``PAD_DOCKER``: a wrong override is
+    None, not a quiet fallback."""
+    override = (os.environ.get("PAD_CONTAINER") or "").strip()
+    if override:
+        return override if os.path.isfile(override) else None
+    return which_tool("container", CONTAINER_DIRS)
+
+
+def apple_container_qualifies():
+    """Can this Mac run Apple's `container` at all?  Apple silicon and
+    macOS 26 or later, the tool's own stated requirement."""
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return False
+    try:
+        return int(platform.mac_ver()[0].split(".")[0]) >= 26
+    except (ValueError, IndexError):
+        return False
+
+
+def mac_engine():
+    """``"container"`` (Apple's own) or ``"docker"``: which engine a Mac runs
+    the Stern rig in.  The one place that decides; padbox.sh is told through
+    ``PAD_MAC_ENGINE`` (see :func:`rig_cmd`).
+
+    Apple's container wins when this Mac qualifies and it is installed: no
+    Docker Desktop, no Colima VM, a kernel per box.  Anything else is Docker
+    exactly as before.  ``PAD_MAC_ENGINE=docker`` keeps Docker on a Mac that
+    has both.
+    """
+    if os.environ.get("PAD_MAC_ENGINE") == "docker":
+        return "docker"
+    if apple_container_qualifies() and container_tool():
+        return "container"
+    return "docker"
+
+
+def box_address(box):
+    """The address Apple's `container` gave *box* this time (it hands out the
+    next free one at every start, fixed MAC or not), or None."""
+    tool = container_tool()
+    if not tool:
+        return None
+    try:
+        out = subprocess.run([tool, "inspect", box], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=10)
+        nets = json.loads(out.stdout or b"[]")[0]["status"]["networks"]
+        return nets[0]["ipv4Address"].split("/")[0] or None
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError):
+        return None
+
+
+def box_screen_url(boxes, fallback):
+    """Where Screen Sharing shows a Stern box's picture (*boxes*: the box's
+    name, or the names it may have, the first one up wins).  Apple's
+    `container`: the box's own address on its VNC port, looked up now.  Its
+    published 127.0.0.1 port stops passing data after a while and Screen
+    Sharing then cannot connect.  Docker: *fallback*, the published port."""
+    # parity: Apple's container only; Docker's published port does not drop
+    if mac_engine() == "container":
+        for box in ([boxes] if isinstance(boxes, str) else boxes):
+            ip = box_address(box)
+            if ip:
+                return "vnc://:pinball@%s:5900" % ip
+    return fallback
+
+
 def docker_engine():
     """What on THIS Mac can provide the daemon, as ``(label, kind, path)``,
     or None.
@@ -996,6 +1074,8 @@ def docker_engine():
     ``kind`` is how it starts: ``"app"`` is ``open -a``, ``"cli"`` is a command
     that has to be run and watched.
     """
+    if sys.platform == "darwin" and mac_engine() == "container":
+        return (APPLE_CONTAINER_LABEL, "cli", container_tool())
     for label, app in DOCKER_ENGINE_APPS:
         if os.path.isdir(app):
             return (label, "app", app)
@@ -1031,6 +1111,8 @@ def docker_state():
     ``engineless`` is macOS-only by construction: everywhere else the daemon is
     local and "installed but not running" is the whole of the question.
     """
+    if sys.platform == "darwin" and mac_engine() == "container":
+        return _apple_container_state()
     cli = docker_cli()
     if not cli:
         return "absent"
@@ -1050,6 +1132,23 @@ def docker_state():
     if sys.platform != "darwin":
         return "stopped"
     return "stopped" if docker_engine() else "engineless"
+
+
+def _apple_container_state():
+    """``ok`` or ``stopped`` for Apple's container: it is both the command and
+    the engine, so there is no ``engineless``, and mac_engine() only picks it
+    when it is installed."""
+    try:
+        out = subprocess.run([container_tool(), "system", "status"],
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             timeout=_DOCKER_PROBE_S,
+                             creationflags=_CREATE_FLAGS)
+        return "ok" if out.returncode == 0 else "stopped"
+    except FileNotFoundError:
+        return "absent"
+    except Exception:                                   # noqa: BLE001
+        return "stopped"
 
 
 def homebrew():
@@ -1477,7 +1576,10 @@ def rig_cmd(script, *args, env=()):
         # run` takes its environment through -e, and an `env` prefix out here
         # would set them on the docker client and nowhere useful.
         box = os.path.join(rig_dir(), "docker", "padbox.sh")
-        return ["/usr/bin/env"] + list(env) + ["bash", box, script] + \
+        # which engine padbox.sh drives: Docker, or Apple's own container
+        # (docker/acbox.sh), decided here once
+        eng = ["PAD_MAC_ENGINE=" + mac_engine()]
+        return ["/usr/bin/env"] + eng + list(env) + ["bash", box, script] + \
                [str(a) for a in args]
     if sys.platform == "win32":
         head = _wsl_head()

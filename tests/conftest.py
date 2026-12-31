@@ -287,6 +287,14 @@ def _no_mac_box(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _docker_mac_engine(monkeypatch):
+    """On a Mac with Apple's container installed, mac_engine() picks it.
+    Tests of the Docker path expect Docker on every host; the tests of
+    Apple's container unset this themselves."""
+    monkeypatch.setenv("PAD_MAC_ENGINE", "docker")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_rig_dirs(tmp_path_factory, monkeypatch):
     """Point both emulator rigs at an empty directory, for every test.
 

@@ -212,6 +212,36 @@ def test_the_ball_model_stands_aside_while_the_table_owns_the_balls(tmp_path, mo
     assert b.due, "the model serves the trough again once the table lets go"
 
 
+def test_the_balls_go_home_when_the_table_closes(tmp_path, monkeypatch):
+    """A closing table lets go of its trough switches: the game must not be
+    left with an empty trough to search for (it fires every coil, and the next
+    table is handed a ball before any game)."""
+    import s3balls
+    monkeypatch.setattr(s3balls, "ALIVE_S", 0)
+    devs = [("TROUGH 2", 8, 36, "switch"), ("TROUGH 1", 8, 37, "switch"),
+            ("SHOOTER LANE", 8, 28, "switch"), ("TROUGH", 8, 1, "coil"),
+            ("AUTO PLUNGER", 8, 4, "coil")]
+    (tmp_path / "dump").mkdir()
+    sw = bytearray(512)
+    b = s3balls.Balls(sw, s3balls.resolve(devs), d=str(tmp_path))
+    clock = [1000.0]
+    monkeypatch.setattr(s3balls.time, "time", lambda: clock[0])
+    off = tmp_path / "dump" / "ballfeed.off"
+    off.write_text("PAD.Controller\n")
+    assert b.aside()
+    for nb in b.w["trough"]:                       # the table's release
+        b.set(nb, False)
+    b.set(b.w["shooter"], True)
+    off.unlink()
+    clock[0] += 1.0
+    assert not b.aside()
+    b.tick()
+    assert b.home() == 0, "not before the release has landed"
+    clock[0] += s3balls.TABLE_LEFT_S
+    b.tick()
+    assert b.home() == 2 and not b.lane()
+
+
 # ------------------------------------------------------------ the boot line --
 
 def test_guided_setups_time_on_screen_does_not_end_the_report(monkeypatch, tmp_path, capsys):

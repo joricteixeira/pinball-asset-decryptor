@@ -489,6 +489,62 @@ COIL_OFF = 1556
 LVL_OFF = COIL_OFF + NODES * COIL_N
 GEN_OFF = LVL_OFF + NODES * COIL_N
 PADLED_READ = GEN_OFF + 8
+#: Version 3, the fade ring (padled.h): head counter then 96 entries of
+#: (u32 guest ms, node, start, end, from, to, rise, fall, pad). A lamp write
+#: that carries a fade time lands here as a one-way envelope FROM the old
+#: level TO the new one, while val[] already holds the new level.
+FADE_HEAD_OFF = GEN_OFF + 8
+FADE_ENT_OFF, FADE_STRIDE, FADE_RING = FADE_HEAD_OFF + 4, 12, 96
+#: Milliseconds per unit of an entry's rise / fall byte (playfield.py has the
+#: story of the number); PAD_PF_FADE_UNIT_MS tunes it with no rebuild.
+FADE_UNIT_MS = float(os.environ.get("PAD_PF_FADE_UNIT_MS") or 12)
+
+
+def take_fades(d, now, env, seen, unit_ms):
+    """Consume the fade ring's new entries into `env` ((node, index) ->
+    envelope) and return (how many arrived, the head now seen). `seen` None
+    is a first look: the backlog is skipped, so a reader that opens mid-run
+    does not replay old fades. Shared by the playfield window and the VPX
+    bridge, so the two ramp a lamp the same way."""
+    if len(d) < FADE_ENT_OFF or struct.unpack_from("<I", d, 4)[0] < 3:
+        return 0, seen
+    head = struct.unpack_from("<I", d, FADE_HEAD_OFF)[0]
+    if seen is None:
+        return 0, head
+    new = head - seen
+    if new <= 0:
+        return 0, head                      # a rewind took the ring back (PAD-2547)
+    # a reader more than a full ring behind lost the oldest entries;
+    # take the survivors rather than replaying slots twice
+    for n in range(head - min(new, FADE_RING), head):
+        off = FADE_ENT_OFF + (n % FADE_RING) * FADE_STRIDE
+        if off + FADE_STRIDE > len(d):
+            break
+        _ms, node, s, e, frm, to, rise, fall, _pad = struct.unpack_from("<I8B", d, off)
+        # the slot for the direction of travel takes the lamp out; the
+        # OTHER slot brings it home. 0 = instantly (padled.h)
+        out_r, back_r = (rise, fall) if to >= frm else (fall, rise)
+        e_ = dict(t0=now, frm=frm, to=to,
+                  out_s=out_r * unit_ms / 1000.0, back_s=back_r * unit_ms / 1000.0)
+        if e_["out_s"] <= 0 and e_["back_s"] <= 0:
+            continue                        # degenerate: nothing visible
+        for i in range(s, e + 1):
+            # a fade that starts while the last one still runs starts where
+            # the lamp IS, as the board's does, not at the old target
+            cur = fade_level(env[(node, i)], now) if (node, i) in env else None
+            env[(node, i)] = dict(e_, frm=int(cur)) if cur is not None else e_
+    return new, head
+
+
+def fade_level(e, now):
+    """An envelope's level right now, or None once it has run out."""
+    t = now - e["t0"]
+    if t < e["out_s"]:
+        return e["frm"] + (e["to"] - e["frm"]) * t / e["out_s"]
+    t -= e["out_s"]
+    if t < e["back_s"]:
+        return e["to"] + (e["frm"] - e["to"]) * t / e["back_s"]
+    return None
 
 
 def counter(data, node, index):

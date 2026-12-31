@@ -32,7 +32,8 @@ trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/bin" "$W/home/cards" "$W/home/proj" "$W/apps/stray"
 for a in "$W/home/dev/app" "$W/apps/app"; do
     mkdir -p "$a/tools/spike2_emu/docker" "$a/tools/spike3_emu" "$a/tools/replay" \
-             "$a/tools/stern-spike-3/tools" "$a/pinball_decryptor/plugins/stern"
+             "$a/tools/stern-spike-3/tools" "$a/pinball_decryptor/plugins/stern" \
+             "$a/pinball_decryptor/core"
     echo x > "$a/tools/spike2_emu/watch.sh"
     echo x > "$a/tools/rigboard.sh"
 done
@@ -95,8 +96,9 @@ def test_a_run_starts_the_spike3_box_with_the_card_and_key_mounted():
     assert "pad-spike3-home:/var/lib/pad-s3" in run, run
     assert "pad-spike3-slots:/var/tmp/pad-s3" in run, run
     assert "/home/dev/app/tools/spike3_emu:/pad/app/tools/spike3_emu:ro" in run, run
-    assert "/home/dev/app/pinball_decryptor/plugins/stern:" \
-           "/pad/app/pinball_decryptor/plugins/stern:ro" in run, run
+    # the whole package: s3store.py reads core/ext4_reader.py (PAD-2426),
+    # s3warm.py imports pinball_decryptor.__version__ and core/
+    assert "/home/dev/app/pinball_decryptor:/pad/app/pinball_decryptor:ro" in run, run
     assert "/home/cards:/pad/s3in/card:ro" in run, run
     assert "/home/proj:/pad/s3in/keyfile:ro" in run, run
     assert run.endswith("docker/s3box.sh /pad/s3in/card/p.raw 1 240 --audio "

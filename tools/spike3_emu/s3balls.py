@@ -107,6 +107,7 @@ ANS_PREFIX = "s3ballans."
 VERBS = ("plunge", "drain", "take", "serve", "reset")
 #: Lines the BALLS note is handed (ballfeed.STATUS_LINES).
 STATUS_LINES = 6
+TABLE_LEFT_S = 1.0      # after a table closes, its balls go home this long after (its release lands first)
 
 #: PAD-1137: no playfield switch for this long with a ball in play -> tap one.
 #: Well inside the game's ball search wait (see docs/plans/spike3_emulation.md).
@@ -318,8 +319,24 @@ class Balls:
             self.say("ballfeed.off %s: %s" % (
                 "there" if on else "gone",
                 "the table's trough moves the balls" if on else "the model answers the trough again"))
+            if was and not on:
+                # The table let go of every switch it held, the trough's too, so the
+                # game would see an empty trough and search for its balls. Its balls
+                # go home instead, after the release has landed.
+                self.after(TABLE_LEFT_S, self.table_left, "")
         self._aside = (now, on)
         return on
+
+    def table_left(self):
+        """A Visual Pinball table closed: every ball is home again."""
+        for nb in self.w["trough"]:
+            self.set(nb, True)
+        if self.w["shooter"]:
+            self.set(self.w["shooter"], False)
+        self.eject_held, self.in_play = False, 0
+        n = len(self.w["trough"])
+        self.total = max(self.total, n)
+        self.say("the table closed: %d balls back in the trough, shooter lane empty" % n)
 
     def keep_alive(self, now):
         """PAD-1137: tap a slingshot (or lane, or pop) when a ball in play has

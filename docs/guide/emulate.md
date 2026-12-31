@@ -328,6 +328,10 @@ black, so restarting WSL won't help.
 
 - The game runs in a container (Docker Desktop, OrbStack, Rancher Desktop,
   Colima or Podman). Nothing has to be added to Docker's file sharing.
+- **Stern without Docker.** On an Apple silicon Mac with macOS 26 or later,
+  Stern games run in Apple's own container tool when it is installed
+  (`brew install container`, then `container system start`). You don't need
+  Docker Desktop or Colima. To use Docker anyway, set `PAD_MAC_ENGINE=docker`.
 - The first Start downloads the container (about 570 MB for Stern, 320 MB for
   Spooky, and one of about 590 MB shared by American Pinball, Barrels of Fun,
   Dutch Pinball and Pinball Brothers; Chicago Gaming has its own of the same

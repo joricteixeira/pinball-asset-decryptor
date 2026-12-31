@@ -74,6 +74,25 @@ def kit_load():
         return {}
 
 
+def autostart():
+    """Whether a table that finds no game running starts one itself (on by
+    default). A game already running is attached to either way; off, the
+    table says to start the game first instead. PAD_VPX_AUTOSTART=0 / 1,
+    else the kit's "autostart" (`padvpx autostart off`)."""
+    env = (os.environ.get("PAD_VPX_AUTOSTART") or "").strip().lower()
+    if env:
+        return env not in ("0", "off", "no", "false")
+    return bool(kit_load().get("autostart", True))
+
+
+def screen():
+    """What a Mac table that starts its game shows of it: "lcd", the game's
+    LCD alone (the default), or "desktop", the box's whole screen with the
+    virtual playfield. PAD_VPX_SCREEN, else the kit's "screen"."""
+    v = (os.environ.get("PAD_VPX_SCREEN") or kit_load().get("screen") or "lcd").strip().lower()
+    return "desktop" if v == "desktop" else "lcd"
+
+
 def kit_save(d):
     tmp = KIT + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:

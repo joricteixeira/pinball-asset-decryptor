@@ -217,17 +217,34 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-NOKEY="the card could not be decrypted: unlock it once with YOUR card's OTP key (Extract tab, Spike 3 unlock), or put padkeys.json beside the card image"
+# Why a store build failed, from what s3store.py printed. Only its own two
+# key lines blame the key: any other failure (a missing file, a full disk) is
+# named by its last line, so nobody hunts for a key that was fine.
+build_failed() {
+    if grep -q "^s3store: no Spike 3 OTP keyfile" "$1"; then
+        echo "PAD has no OTP key for this card. Unlock it once with YOUR card's OTP key (Extract tab, Spike 3 unlock), or put padkeys.json beside the card image."
+    elif grep -q "^s3store: the key did not open" "$1"; then
+        echo "the OTP key PAD has does not unlock this card. Each card has its own key: unlock this one with its own OTP key (Extract tab, Spike 3 unlock)."
+    else
+        local last
+        last=$(grep -v '^[[:space:]]*$' "$1" | tail -n 1)
+        echo "the card could not be copied into the Spike 3 store${last:+: $last}"
+    fi
+}
 check >/dev/null || { echo "s3launch: failed - $(check | sed 's/^s3check: //')"; exit 1; }
 [ -f "$CARD" ] || { echo "s3launch: failed - no such card image: $CARD"; exit 1; }
 if ! python3 "$S/s3store.py" path "$CARD" >/dev/null 2>&1; then
     echo "s3launch: decrypting the card into the Spike 3 store (once per card; a few minutes)"
-    if ! python3 "$S/s3store.py" build "$CARD" 2>&1 | sed -u 's/^/s3launch:   /'; then
-        echo "s3launch: failed - $NOKEY"
-        exit 1
+    BLOG=$(mktemp "${TMPDIR:-/tmp}/s3build.XXXXXX")
+    python3 "$S/s3store.py" build "$CARD" 2>&1 | tee "$BLOG" | sed -u 's/^/s3launch:   /'
+    BRC=${PIPESTATUS[0]}
+    if [ "$BRC" != 0 ]; then
+        echo "s3launch: failed - $(build_failed "$BLOG")"
+        rm -f "$BLOG"; exit 1
     fi
+    rm -f "$BLOG"
     python3 "$S/s3store.py" path "$CARD" >/dev/null 2>&1 || {
-        echo "s3launch: failed - $NOKEY"; exit 1; }
+        echo "s3launch: failed - the card was decrypted, but the Spike 3 store did not keep it. Press Start again."; exit 1; }
 fi
 if ! build_ok; then
     echo "s3launch: building the Spike 3 rig (once per app update; a few minutes)"

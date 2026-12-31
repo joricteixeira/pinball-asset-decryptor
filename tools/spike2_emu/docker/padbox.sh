@@ -68,6 +68,29 @@ if ! command -v docker >/dev/null 2>&1 && command -v podman >/dev/null 2>&1; the
     PATH="$_SHIM:$PATH"
 fi
 
+# APPLE'S OWN `container` (Apple silicon, macOS 26+), when the app picked it
+# (emulate_core.mac_engine()): acbox.sh answers every docker command below,
+# so the rest of this script is the same on either engine. A `docker` in a
+# shim folder rather than a symlink to acbox.sh, because the rig ships its
+# scripts without the execute bit.
+if [ "${PAD_MAC_ENGINE:-}" = container ]; then
+    _SHIM="${TMPDIR:-/tmp}/pad-acbox-shim-$(id -u)"
+    mkdir -p "$_SHIM"
+    # written aside and renamed: the status poll starts this every two
+    # seconds, and a half-written shim would answer it with nothing
+    printf '#!/bin/bash\nexec bash %q "$@"\n' "$SELF/acbox.sh" > "$_SHIM/docker.$$" &&
+        chmod +x "$_SHIM/docker.$$" && mv -f "$_SHIM/docker.$$" "$_SHIM/docker"
+    PATH="$_SHIM:$PATH"
+    command -v container >/dev/null 2>&1 ||
+        [ -x "${PAD_CONTAINER:-}" ] || {
+        echo "[box] Apple's container tool is not installed (brew install container)." >&2
+        exit 1; }
+    container system status >/dev/null 2>&1 || {
+        echo "[box] Apple's container tool is installed but not running - start it" >&2
+        echo "[box] (container system start) and try again." >&2
+        exit 1; }
+fi
+
 command -v docker >/dev/null 2>&1 || {
     echo "[box] docker is not installed." >&2
     echo "[box] macOS: install Docker Desktop, or 'brew install colima docker'." >&2
@@ -177,6 +200,9 @@ pad_docker_can_share() {
         *) return 1 ;;
     esac
 }
+
+# Apple's container mounts any folder, /Applications included: no copies
+[ "${PAD_MAC_ENGINE:-}" = container ] && pad_docker_can_share() { return 0; }
 
 # the app's tools folder, before the staging below swaps RIG for a copy of
 # spike2_emu alone: a Spike 3 box mounts its siblings too (PAD-2186)
@@ -823,6 +849,9 @@ ctl_sync() {
 # what s3launch.sh reaches for, in the app's own layout under /pad/app: both
 # rigs, the rig board, and the Stern code s3store.py decrypts a card with (it
 # loads it from the app beside the rig, so the box needs no copy of the app).
+# The whole pinball_decryptor package, not chosen folders of it: s3store.py's
+# ext4 reader moved to core/ (PAD-2426) and s3warm.py imports __version__ and
+# core/, and each move inside the package broke the Mac box without a word.
 # Every host path an argument names (the card, the key file, a mode build) is
 # mounted read-only at /pad/s3in/<what>, so the card need not be under
 # PAD_CARD_DIR. Two volumes keep the rest: /var/lib/pad-s3 (the decrypted
@@ -834,7 +863,7 @@ ctl_sync() {
 if [ "${1:-}" = s3launch.sh ]; then
     shift
     APP=$(cd "$APP_TOOLS/.." && pwd)
-    S3_PARTS="tools/spike2_emu tools/spike3_emu tools/replay tools/rigboard.sh tools/stern-spike-3/tools pinball_decryptor/plugins/stern"
+    S3_PARTS="tools/spike2_emu tools/spike3_emu tools/replay tools/rigboard.sh tools/stern-spike-3/tools pinball_decryptor"
     if [ "$(uname -s)" = Darwin ] && ! pad_docker_can_share "$APP"; then
         STAGE3=${PAD_BOX3_STAGE:-$HOME/Library/Application Support/pinball_decryptor/spike3_box}
         pad_docker_can_share "$STAGE3" || {
@@ -931,7 +960,10 @@ fi
 # -u 0 IS NOT OPTIONAL: the image ends USER pad, and only root may mount the
 # handler table. v1.316 left it out, and on colima that step said "cannot see
 # the handler table" and the guest still could not start (PAD-884).
-if [ "${1:-}" = watch.sh ]; then
+# Not on Apple's container: every box there is a VM of its own, so a
+# throwaway box's handler would be gone with it. acbox.sh registers it
+# inside the run's own box instead.
+if [ "${1:-}" = watch.sh ] && [ "${PAD_MAC_ENGINE:-}" != container ]; then
     bf=$(docker run --rm --privileged -u 0 -v "$RIG:/pad/rig:ro" \
              --entrypoint /bin/bash "$IMAGE" /pad/rig/docker/binfmt.sh 2>&1)
     # its own last line is the answer; anything docker printed comes before it

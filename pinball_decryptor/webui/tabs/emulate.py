@@ -1411,10 +1411,16 @@ class EmulateTab(BootShowMixin, EmulateLogMixin, MachineReplayMixin, EmulateMode
         if state == "stopped":
             eng = self._docker_engine
             label = eng[0] if eng else "Docker Desktop"
-            msg = ("Docker is installed but not running, and the "
-                   "emulator runs inside it. Click “Start Docker”, or "
-                   "start %s yourself and give it a moment to come up."
-                   % label)
+            if label == rig.APPLE_CONTAINER_LABEL:
+                msg = ("Apple's container tool is installed but not "
+                       "running, and the emulator runs inside it. Click "
+                       "“Start Docker” to start it. The first start takes "
+                       "a couple of minutes.")
+            else:
+                msg = ("Docker is installed but not running, and the "
+                       "emulator runs inside it. Click “Start Docker”, or "
+                       "start %s yourself and give it a moment to come up."
+                       % label)
         elif state == "engineless":
             msg = ("The docker command is installed here (%s), but "
                    "nothing on this Mac can run a container: on macOS "
@@ -1458,8 +1464,12 @@ class EmulateTab(BootShowMixin, EmulateLogMixin, MachineReplayMixin, EmulateMode
         if eng and eng[1] == "cli":
             self.log("[emulate] starting %s; the first start takes a couple "
                      "of minutes" % eng[0])
-            start_cmd = ([eng[2], "machine", "start"] if eng[0] == "Podman"
-                         else [eng[2], "start"])
+            if eng[0] == "Podman":
+                start_cmd = [eng[2], "machine", "start"]
+            elif eng[0] == rig.APPLE_CONTAINER_LABEL:
+                start_cmd = [eng[2], "system", "start"]
+            else:
+                start_cmd = [eng[2], "start"]
             self._run_engine_setup([("starting %s" % eng[0],
                                      start_cmd, False)])
             return
@@ -4029,7 +4039,8 @@ class EmulateTab(BootShowMixin, EmulateLogMixin, MachineReplayMixin, EmulateMode
                         # shown through Screen Sharing as a Spike 2 run's is
                         self._vnc_opened = True
                         try:
-                            self._popen(["open", STERN_BOX_VNC_URL])
+                            self._popen(["open", rig.box_screen_url(
+                                os.environ.get("PAD_BOX3_NAME") or "pad-spike3", STERN_BOX_VNC_URL)])
                             self._log("[emulate] opening the picture in Screen "
                                       "Sharing (VNC password: pinball)")
                         except Exception:                    # noqa: BLE001
@@ -5029,7 +5040,9 @@ class EmulateTab(BootShowMixin, EmulateLogMixin, MachineReplayMixin, EmulateMode
                 and not self._vnc_opened):
             self._vnc_opened = True
             try:
-                self._popen(["open", STERN_BOX_VNC_URL])
+                self._popen(["open", rig.box_screen_url(
+                    [os.environ.get("PAD_BOX_NAME") or "pad-spike2",
+                     os.environ.get("PAD_BOX3_NAME") or "pad-spike3"], STERN_BOX_VNC_URL)])
                 self.log("[emulate] opening the picture in Screen "
                          "Sharing (VNC password: pinball)")
             except Exception:                            # noqa: BLE001

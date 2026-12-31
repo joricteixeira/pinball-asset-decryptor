@@ -540,6 +540,8 @@ class VpxMap:
         self.led_lamps = True               # every LED also as 1000 + node * 100 + index
         self.rgb_groups = set()             # numbers whose LEDs are an insert's R, G, B
         self.rgb_order = {}                 # number -> "BGR" etc. when not listed R, G, B (PAD-1097)
+        self.lamp_fades = False             # ramp lamps by the game's own fade times
+        self.rgb_raw = False                # RGB inserts at their own brightness, not scaled to 255
         self.fakes = {}                     # name -> dict (switch_fakes)
         self.game_on = None                 # (number, [coils]) "flippers armed"
         self.cabinet = {}                   # cabinet switch names -> 1000+id
@@ -585,6 +587,14 @@ class VpxMap:
         # long) with every number ChangedLamps hands it stops on those with
         # "Subscript out of range" (PAD-1560): its map says "led_lamps": false
         self.led_lamps = bool(m.get("led_lamps", True))
+        # "lamp_fades": the board's fades between levels (the padled fade
+        # ring), so a colour change blends as on the real machine rather
+        # than stepping. "rgb_raw": an RGB insert's colour as the game sets
+        # it, dim levels dim, for a table that shows brightness through the
+        # light's colour. Off by default: a table made for the scaled
+        # colours keeps them.
+        self.lamp_fades = bool(m.get("lamp_fades", False))
+        self.rgb_raw = bool(m.get("rgb_raw", False))
         self.raw_lamp_rewrite = {}
         for k, v in m.get("raw_lamp_rewrite", {}).items():
             if k == "_":
@@ -751,6 +761,17 @@ def rgb_lamp_value(levels, order):
     return rgb_value(*rgb_levels(levels, order))
 
 
+def rgb_raw_value(levels, order):
+    """An rgb light's colour at the game's own brightness (a map's
+    "rgb_raw"): (0, 100, 0) stays a dim green rather than rgb_value's full
+    one. Never 0 or 1, which a table reads as off / on; a GI colour mix
+    keeps rgb_lamp_value's answer."""
+    if rgb_mix(order, len(levels)):
+        return rgb_lamp_value(levels, order)
+    r, g, b = (min(255, int(c)) for c in rgb_levels(levels, order))
+    return max(r | g << 8 | b << 16, 2)
+
+
 def rgb_levels(levels, order):
     """An rgb light's three levels as R, G, B: its map's `rgb` is True (the
     LEDs listed R, G, B) or the order they are listed in ("BGR"), or a GI's
@@ -880,6 +901,22 @@ class Rig:
             head += ["-d", self.distro]
         return head
 
+    #: a rig reached through a container box, not WSL (macbox.BoxRig)
+    boxed = False
+
+    def exec_head(self):
+        """The command prefix that runs a program where the run is."""
+        return self.wsl_head() + ["-e"]
+
+    def rig_file(self, name):
+        """A file of tools/spike2_emu as the side the run is on names it."""
+        return padpath.to_wsl(os.path.join(RIG, name), self.distro)
+
+    def helper_cmd(self, name, *env):
+        """A rig helper (padlink.py, swkeys.py) started where the run is."""
+        return (self.exec_head() + ["env"] + self.wsl_env() + list(env)
+                + ["python3", self.rig_file(name)])
+
     def wsl_env(self):
         env = ["PAD_SW_SRC=%s" % SW_SRC]
         if self.root:
@@ -924,7 +961,7 @@ class Rig:
         CompletedProcess, or None when WSL did not answer."""
         run = runner or subprocess.run
         try:
-            return run(self.wsl_head() + ["-e"] + list(args), input=data,
+            return run(self.exec_head() + list(args), input=data,
                        stdin=None if data is not None else subprocess.DEVNULL,
                        capture_output=True, timeout=timeout,
                        creationflags=_CREATE_NO_WINDOW)
@@ -1139,7 +1176,8 @@ def block_in_wsl(rig, runner=None, timeout=20):
     path = rig.root.rstrip("/") + "/dump/padled"
     run = runner or subprocess.run
     try:
-        r = run(rig.wsl_head() + ["-e", "od", "-An", "-tx1", "-N4", path],
+        head = rig.exec_head() if hasattr(rig, "exec_head") else rig.wsl_head() + ["-e"]
+        r = run(head + ["od", "-An", "-tx1", "-N4", path],
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
                 creationflags=_CREATE_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
@@ -1176,9 +1214,9 @@ class SwitchPipe:
         if self._failed >= 2:
             return False
         try:
-            if sys.platform == "win32":
-                cmd = (self.rig.wsl_head() + ["-e", "env"] + self.rig.wsl_env()
-                       + ["python3", "%s/swkeys.py" % padpath.to_wsl(RIG, self.rig.distro)])
+            # parity: the run is in WSL or a box, else on this machine
+            if sys.platform == "win32" or getattr(self.rig, "boxed", False):
+                cmd = self.rig.helper_cmd("swkeys.py")
             else:
                 cmd = ["python3", os.path.join(RIG, "swkeys.py")]
             self._p = subprocess.Popen(cmd, stdin=subprocess.PIPE,
@@ -1281,9 +1319,7 @@ class RigLink:
             threading.Thread(target=self._read, daemon=True).start()
 
     def _cmd(self):
-        here = padpath.to_wsl(os.path.join(RIG, "padlink.py"), self.rig.distro)
-        return (self.rig.wsl_head() + ["-e", "env"] + self.rig.wsl_env()
-                + ["PAD_LINK_READ=%d" % READ_N, "python3", here])
+        return self.rig.helper_cmd("padlink.py", "PAD_LINK_READ=%d" % READ_N)
 
     def _spawn(self):
         cmd = self._cmd()
@@ -1349,8 +1385,8 @@ class RigLink:
         with self._lock:
             self.state = "up"
             queued, self._queue = self._queue, []
-        log("link up after %.1f s: lights, coils and switches pushed from WSL"
-            % (self.clock() - self._t))
+        log("link up after %.1f s: lights, coils and switches pushed from %s"
+            % (self.clock() - self._t, "the box" if getattr(self.rig, "boxed", False) else "WSL"))
         for ln in queued:
             self._write(ln)
 
@@ -2158,6 +2194,8 @@ class Bridge:
         # lamps: number -> 0/1, as last published; pending: numbers changed
         self.lamp_state = {}
         self.lamp_pending = set()
+        self._fade_env = {}                # (node, idx) -> running fade (coilmap.take_fades)
+        self._fade_seen = None             # the fade ring's head already taken
         # solenoids: number -> 0/1; pending likewise
         self.sol_state = {}
         self.sol_pending = set()
@@ -2493,7 +2531,7 @@ class Bridge:
         on - switches before that are kept and handed over at attach (the
         table's trough, set once at its Init), Visual Pinball never waits."""
         self.rig = (self.rigmod.Rig(self.native_title) if self.slots
-                    else Rig(self.native_title, emu=self.emu))
+                    else self._new_rig())
         self.pipe = None
         self.launch = None
         self.attached = False
@@ -2517,6 +2555,32 @@ class Bridge:
             self._attach(data)
         elif self._attach_unshared(data):
             pass
+        elif getattr(self.rig, "boxed", False):
+            # the Mac's box: a game already starting there (the Emulate tab's)
+            # is waited for; with none, the table starts one (autostart)
+            import macbox
+            if self.rig.box_up():
+                self.launch = macbox.BoxLaunch(self.title, rig=self.rig, own=False)
+                log("the box is up with no game ready yet: waiting for it")
+            elif not padlaunch.autostart():
+                raise RuntimeError(macbox.no_run_message(self.rig))
+            else:
+                card = macbox.card_for(self.title)
+                if not card:
+                    raise RuntimeError(
+                        "no Spike 3 game is running for %s and no card to start one. Pick its "
+                        "card on PAD's Emulate tab once, or record it: padvpx card %s <image>."
+                        % (self.title or "this table", self.title or "<title>"))
+                self.launch = macbox.BoxLaunch(self.title, card, rig=self.rig)
+                self.launch.start()
+            self.rig = None
+        elif not padlaunch.autostart():
+            raise RuntimeError(
+                "no %s run is up for %s, and autostart is off. Start the game first (the "
+                "app's Emulate tab), then open the table again; `padvpx autostart on` lets "
+                "the table start it."
+                % (padlaunch.PLATFORM_NAMES.get(self.map.platform, self.map.platform),
+                   self.title or "this title"))
         else:
             card = padlaunch.card_for(self.title, self.map.platform)
             if not card:
@@ -2547,6 +2611,16 @@ class Bridge:
                 log("player grips not started: %s" % exc)
         log("run")
 
+    def _new_rig(self):
+        """The title's run: in WSL on Windows, in the emulator box on a Mac."""
+        if sys.platform != "darwin":
+            return Rig(self.native_title, emu=self.emu)
+        import macbox
+        # parity: the Mac box bridge reads only Spike 3 slots so far; Spike 2 next
+        if self.emu != "spike3":
+            raise RuntimeError("On a Mac, PAD.Controller plays Spike 3 tables only for now.")
+        return macbox.BoxRig(self.native_title, emu=self.emu)
+
     def _attach(self, data, pipe=None):
         """The run is up: read its tables, open the switch pipe, own the balls.
         `pipe`: the link a run the share cannot reach came up on (PAD-1437)."""
@@ -2554,8 +2628,8 @@ class Bridge:
             pass
         elif self.slots:
             pipe = self.rigmod.Pipe(self.rig)
-        elif LINK_ON and sys.platform == "win32" and isinstance(self.rig, Rig):
-            pipe = RigLink(self.rig)       # PAD-1306: pushed from WSL, not read over 9p
+        elif LINK_ON and isinstance(self.rig, Rig) and (sys.platform == "win32" or self.rig.boxed):
+            pipe = RigLink(self.rig)       # PAD-1306: pushed from WSL (or the Mac's box), not read over 9p
         else:
             pipe = SwitchPipe(self.rig)
         with self.lock:
@@ -2622,7 +2696,8 @@ class Bridge:
         the playfield window read it); until then the loading window says
         which step the boot is on, and the run's windows are still handed
         back from (_starting). A rig that keeps no such log is ready now."""
-        if self.emu == "spike3" and isinstance(self.launch, padlaunch.Spike3Launch):
+        if self.emu == "spike3" and (isinstance(self.launch, padlaunch.Spike3Launch)
+                                     or (getattr(self.launch, "boxed", False) is True and self.launch.own)):
             # PAD-1560: a Spike 3 run says its boot in its own output
             # (s3prog.py's `[s3run] progress` lines), from this launch on
             self.boot = padlaunch.Spike3Boot(self.launch.logfile, self.launch.log_from)
@@ -2674,6 +2749,8 @@ class Bridge:
         took = self.ready_t - self.start_t
         log("game ready after %.0f s" % took)
         self._loading_end("up", took)
+        if getattr(self.launch, "boxed", False) is True and self.launch.own:
+            self.launch.show_screen()     # the Mac: the game's screen, as the Emulate tab opens it
 
     # -- PAD-940: the loading window, while a run this bridge started comes up
     def _loading_start(self):
@@ -2882,7 +2959,7 @@ class Bridge:
             got = link.blocks()
             if got and self._rig_up(got[0]):
                 self._unshared = None
-                log("the run came up through WSL")
+                log("the run came up through %s" % ("the box" if self.rig.boxed else "WSL"))
                 self._attach(got[0], pipe=link)
                 return True
             if link.state == "down":
@@ -2890,13 +2967,35 @@ class Bridge:
             link.news.wait(0.2)
         self._unshared = None
         link.close()
-        self.rig.share = SHARE_ON
+        if not self.rig.boxed:
+            self.rig.share = SHARE_ON
         log("the run's link did not come up (%s)" % (link.why or "no blocks"))
         return False
 
+    def _poll_box_starting(self):
+        """The Mac's box: once a second until its game's block is up, then
+        attached through the box link (macbox.BoxLaunch)."""
+        import macbox
+        if not self.launch.alive():
+            failed, self.launch = self.launch, None
+            log("the box's game ended before it came up%s" % run_log_said(failed.logfile))
+            failed.stop()
+            return
+        rig = macbox.BoxRig(self.native_title, emu=self.emu)
+        if not rig.root:
+            return
+        self.rig = rig
+        # a game started elsewhere is attached to as if it had been up at Run
+        launch = self.launch
+        if not launch.own:
+            self.launch = None
+        if not self._attach_unshared(None):
+            self.rig, self.launch = None, launch
+
     def _can_go_unshared(self):
-        return (LINK_ON and sys.platform == "win32" and not self.slots
-                and isinstance(self.rig, Rig) and bool(self.rig.root) and bool(self.rig.distro))
+        return (LINK_ON and not self.slots and isinstance(self.rig, Rig)
+                and (sys.platform == "win32" or self.rig.boxed)
+                and bool(self.rig.root) and bool(self.rig.distro))
 
     def _stop_stuck(self, why="the game is up, Windows cannot read it"):
         log("WSL's link to Windows is stuck: %s; stopping the run (Restart WSL clears it)" % why)
@@ -2912,9 +3011,13 @@ class Bridge:
         table through wsl.exe (padlink.py and fetched files) instead of
         stopping it (PAD-1437)."""
         self.rig.share = False
-        log("Windows cannot open the run's files over \\wsl.localhost, but the game is "
-            "up inside WSL: the table takes its lights, coils and switches through WSL "
-            "instead (PAD-1437)")
+        if self.rig.boxed:
+            log("the game is up in the emulator box: the table takes its lights, coils "
+                "and switches through %s exec" % self.rig.engine)
+        else:
+            log("Windows cannot open the run's files over \\wsl.localhost, but the game is "
+                "up inside WSL: the table takes its lights, coils and switches through WSL "
+                "instead (PAD-1437)")
         self._unshared = RigLink(self.rig)
 
     def _poll_unshared(self, data):
@@ -3021,6 +3124,9 @@ class Bridge:
     def _poll_starting(self):
         """Once a second until the run this bridge started is up."""
         if self.launch is None:
+            return
+        if getattr(self.launch, "boxed", False) is True:
+            self._poll_box_starting()
             return
         if self.rig is None:
             rec = (self.rigmod.board_record(self.native_title) if self.slots
@@ -3819,7 +3925,8 @@ class Bridge:
             mark = (getattr(link, "frames", None), getattr(link, "sent", None))
             if (mark == self._link_mark and now0 - self._link_t < self.LINK_STALE_S
                     and not any(st.get("moving") and st["moving"] <= now0 for st in self._fake.values())
-                    and not any(self._link_t < t <= now0 for t in self._coil_off_at.values())):
+                    and not any(self._link_t < t <= now0 for t in self._coil_off_at.values())
+                    and not getattr(self, "_fade_env", None)):   # a lamp still ramping moves by itself
                 self.link_idle += 1
                 return
             pushed = link.blocks()
@@ -3973,12 +4080,21 @@ class Bridge:
         if len(data) >= coilmap.PADLED_READ:
             for n, (nd, ix) in self.map.raw_coil_rewrite.items():
                 self._lamp_set(n, data[coilmap.LVL_OFF + nd * coilmap.COIL_N + ix])
+        level = lambda nd, ix: self._led_level(data, nd, ix)
+        if getattr(self.map, "lamp_fades", False):
+            now = time.monotonic()
+            _, self._fade_seen = coilmap.take_fades(data, now, self._fade_env, self._fade_seen,
+                                                    coilmap.FADE_UNIT_MS)
+            for key in [k for k, e in self._fade_env.items() if coilmap.fade_level(e, now) is None]:
+                del self._fade_env[key]
+            level = lambda nd, ix: self._faded_level(data, nd, ix, now)
+        rgb = rgb_raw_value if getattr(self.map, "rgb_raw", False) else rgb_lamp_value
         for n, leds in self.map.lamp_groups.items():
-            levels = [self._led_level(data, nd, ix) for nd, ix in leds]
+            levels = [level(nd, ix) for nd, ix in leds]
             if max(levels) < LAMP_ON:
                 self._lamp_set(n, 0)
             elif n in self.map.rgb_groups:
-                self._lamp_set(n, rgb_lamp_value(levels, getattr(self.map, "rgb_order", {}).get(n)))
+                self._lamp_set(n, rgb(levels, getattr(self.map, "rgb_order", {}).get(n)))
             else:
                 self._lamp_set(n, 1)
         for node in range(16 if self.map.led_lamps else 0):
@@ -3988,6 +4104,13 @@ class Bridge:
                 if n in self.map.lamp_groups:
                     continue
                 self._lamp_set(n, 1 if data[base + idx] >= LAMP_ON else 0)
+
+    def _faded_level(self, data, node, idx, now):
+        """One LED's level with its running fade, if any (a map's
+        "lamp_fades"): the ramp from the old level, then val[] once it ends."""
+        e = self._fade_env.get((node, idx))
+        lv = coilmap.fade_level(e, now) if e is not None else None
+        return int(lv) if lv is not None else self._led_level(data, node, idx)
 
     def _lamp_set(self, n, on):
         if self.lamp_state.get(n) != on:
